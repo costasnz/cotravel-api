@@ -1,0 +1,1373 @@
+openapi: 3.0.3
+info:
+  title: CoTravel API
+  version: 3.0.1
+  description: >
+    REST contract between the SPM group G34 (React front-end) and the DP groups
+    G25 and G21 (Spring Boot back-end). Same content as
+    CoTravel_API_Contract_G25.docx, version 3.0.1 (28 October 2026).
+
+    Errors always have the body {"status": <HTTP code>, "message": "..."}.
+    Lists are returned whole, without pagination, inside an object with a named field.
+    Profile restrictions, trip restrictions, round notes and individual votes are only
+    returned to their owner (the only exception is GET .../inputs, aggregated and without names).
+    Round and ItineraryItem use optimistic locking: an outdated version returns 409 Conflict.
+servers:
+  - url: http://localhost:8081/api/v1
+    description: G25 back-end
+  - url: http://localhost:8080/api/v1
+    description: G21 back-end
+security:
+  - bearerAuth: []
+tags:
+  - name: User
+  - name: Trip
+  - name: TripMember
+  - name: Invitation
+  - name: Round
+  - name: RoundNote
+  - name: Proposal
+  - name: Ballot
+  - name: ItineraryItem
+
+paths:
+  /auth/register:
+    post:
+      tags: [User]
+      summary: Register a new user account
+      description: Creates a User and returns it with a token. Profile restrictions can be sent already.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201':
+          description: Account created. Returns the user and a token.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResponse' }
+        '400':
+          description: Validation errors, such as a missing required field, an invalid e-mail, a password shorter than 8 characters or a username with characters other than letters, digits and _.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '409':
+          description: The username or the e-mail is already in use.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /auth/login:
+    post:
+      tags: [User]
+      summary: Authenticate and get a JWT token
+      description: Validates credentials and returns a token and its expiry.
+      security: [ { basicAuth: [] }]
+      responses:
+        '200':
+          description: Login was successful.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResponse' }
+        '400':
+          description: E-mail or password missing.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '401':
+          description: Wrong e-mail or password.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /me:
+    get:
+      tags: [User]
+      summary: Get the authenticated user's profile
+      description: Used to restore the session after a page refresh.
+      responses:
+        '200':
+          description: Profile returned.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /me/restrictions:
+    get:
+      tags: [User]
+      summary: Get the user's permanent profile restrictions
+      description: Only returned to the user.
+      responses:
+        '200':
+          description: Restrictions returned (empty string if none).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProfileRestrictions' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    put:
+      tags: [User]
+      summary: Save, update or clear the permanent profile restrictions
+      description: Replaces the text. An empty string clears it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProfileRestrictions' }
+      responses:
+        '200':
+          description: Restrictions saved. Returns the stored value.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProfileRestrictions' }
+        '400':
+          description: Field missing or longer than 2000 characters.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /me/invitations:
+    get:
+      tags: [Invitation]
+      summary: List the pending invitations I received
+      responses:
+        '200':
+          description: List returned (may be empty).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InvitationList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /me/invitations/{invitationId}/accept:
+    post:
+      tags: [Invitation]
+      summary: Accept an invitation and join the trip
+      description: The caller becomes MEMBER of the trip.
+      parameters:
+        - $ref: '#/components/parameters/invitationId'
+      responses:
+        '200':
+          description: Joined. Returns the trip, with myRole MEMBER.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Trip' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: The invitation does not exist or is addressed to another user.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '409':
+          description: The invitation was already accepted, or the caller is already a member of the trip.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /trips:
+    get:
+      tags: [Trip]
+      summary: List the trips the user takes part in
+      description: Trips where the caller is an active member, newest first.
+      responses:
+        '200':
+          description: List returned (may be empty).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TripList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [Trip]
+      summary: Create a trip (the creator becomes HOST)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TripRequest' }
+      responses:
+        '201':
+          description: Trip created; the caller is its HOST (myRole HOST, memberCount 1).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Trip' }
+        '400':
+          description: Validation errors, such as a missing title or an endDate before startDate.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /trips/join:
+    post:
+      tags: [Trip]
+      summary: Join a trip with the invite code
+      description: The caller becomes MEMBER.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/JoinRequest' }
+      responses:
+        '200':
+          description: Joined. Returns the trip, with myRole MEMBER.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Trip' }
+        '400':
+          description: inviteCode missing.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: No trip with that invite code.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '409':
+          description: The caller is already a member of the trip.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /trips/{tripId}:
+    parameters:
+      - $ref: '#/components/parameters/tripId'
+    get:
+      tags: [Trip]
+      summary: Get trip details and invite code
+      responses:
+        '200':
+          description: Trip returned.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Trip' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMember' }
+        '404': { $ref: '#/components/responses/TripNotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    put:
+      tags: [Trip]
+      summary: Update the trip details (HOST only)
+      description: Replaces title, description, location and dates.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TripRequest' }
+      responses:
+        '200':
+          description: Trip updated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Trip' }
+        '400':
+          description: Same validation as POST /trips.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMemberOrHost' }
+        '404': { $ref: '#/components/responses/TripNotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [Trip]
+      summary: Delete the trip (HOST only)
+      description: Also deletes members, rounds, proposals and itinerary.
+      responses:
+        '204':
+          description: Trip and everything in it deleted.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMemberOrHost' }
+        '404': { $ref: '#/components/responses/TripNotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /trips/{tripId}/members:
+    parameters:
+      - $ref: '#/components/parameters/tripId'
+    get:
+      tags: [TripMember]
+      summary: List the members in the Lobby
+      description: Active members only, HOST first. Never includes tripRestrictions. Polled by the lobby every 5 seconds.
+      responses:
+        '200':
+          description: List returned.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MemberList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMember' }
+        '404': { $ref: '#/components/responses/TripNotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /trips/{tripId}/members/me:
+    parameters:
+      - $ref: '#/components/parameters/tripId'
+    delete:
+      tags: [TripMember]
+      summary: Leave the trip
+      description: The HOST cannot leave; they delete the trip instead.
+      responses:
+        '204':
+          description: The caller left the trip (status LEFT). If a round is active, their note and ballot are discarded.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMember' }
+        '404': { $ref: '#/components/responses/TripNotFound' }
+        '409':
+          description: The HOST cannot leave the trip.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /trips/{tripId}/members/{memberId}:
+    parameters:
+      - $ref: '#/components/parameters/tripId'
+      - $ref: '#/components/parameters/memberId'
+    delete:
+      tags: [TripMember]
+      summary: Remove a member from the trip (HOST only)
+      responses:
+        '204':
+          description: Member removed (status REMOVED). If a round is active, their note and ballot are discarded.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMemberOrHost' }
+        '404':
+          description: No trip with that tripId, or no member with that memberId in the trip.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '409':
+          description: The HOST cannot be removed.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /trips/{tripId}/restrictions/me:
+    parameters:
+      - $ref: '#/components/parameters/tripId'
+    get:
+      tags: [TripMember]
+      summary: Get my confidential notes for this trip
+      description: Only returned to the member.
+      responses:
+        '200':
+          description: Restrictions returned (empty string if none).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TripRestrictions' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMember' }
+        '404': { $ref: '#/components/responses/TripNotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    put:
+      tags: [TripMember]
+      summary: Save, update or clear my confidential notes for this trip
+      description: Replaces the text. An empty string clears it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TripRestrictions' }
+      responses:
+        '200':
+          description: Restrictions saved.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TripRestrictions' }
+        '400':
+          description: Field missing or longer than 2000 characters.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMember' }
+        '404': { $ref: '#/components/responses/TripNotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /trips/{tripId}/invitations:
+    parameters:
+      - $ref: '#/components/parameters/tripId'
+    post:
+      tags: [Invitation]
+      summary: Invite a user by username (HOST only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/InvitationRequest' }
+      responses:
+        '201':
+          description: Invitation created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Invitation' }
+        '400':
+          description: username missing.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMemberOrHost' }
+        '404':
+          description: No trip with that tripId, or no user with that username.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '409':
+          description: The user is already a member of the trip or already has a pending invitation.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /trips/{tripId}/rounds:
+    parameters:
+      - $ref: '#/components/parameters/tripId'
+    post:
+      tags: [Round]
+      summary: Start a decision round with the starting point (HOST only)
+      description: Needs at least 2 active members and no active round.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RoundRequest' }
+      responses:
+        '201':
+          description: Round started in COLLECTING_NOTES, with the counters at 0.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Round' }
+        '400':
+          description: Invalid startingLocationType, or startingLocationValue missing for GPS or MANUAL.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMemberOrHost' }
+        '404': { $ref: '#/components/responses/TripNotFound' }
+        '409':
+          description: Fewer than 2 active members, or another round is already running.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /trips/{tripId}/rounds/active:
+    parameters:
+      - $ref: '#/components/parameters/tripId'
+    get:
+      tags: [Round]
+      summary: Get the active round and the submission/voting counters
+      description: Polled by every member every 3 seconds while a round is running.
+      responses:
+        '200':
+          description: Active round returned.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Round' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMember' }
+        '404':
+          description: No trip with that tripId, or the trip has no active round.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /trips/{tripId}/rounds/{roundId}:
+    parameters:
+      - $ref: '#/components/parameters/tripId'
+      - $ref: '#/components/parameters/roundId'
+    get:
+      tags: [Round]
+      summary: Get a round's details and status
+      responses:
+        '200':
+          description: Round returned.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Round' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMember' }
+        '404': { $ref: '#/components/responses/RoundNotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [Round]
+      summary: Cancel the ongoing round (HOST only)
+      description: Status becomes CANCELED; nothing goes to the itinerary.
+      responses:
+        '204':
+          description: Round canceled.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMemberOrHost' }
+        '404': { $ref: '#/components/responses/RoundNotFound' }
+        '409':
+          description: The round is already COMPLETED or CANCELED.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /trips/{tripId}/rounds/{roundId}/notes/me:
+    parameters:
+      - $ref: '#/components/parameters/tripId'
+      - $ref: '#/components/parameters/roundId'
+    put:
+      tags: [RoundNote]
+      summary: Submit or update my private notes for the round
+      description: Only while status is COLLECTING_NOTES. The first PUT counts in notesSubmittedCount.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RoundNoteRequest' }
+      responses:
+        '200':
+          description: Note saved.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RoundNote' }
+        '400':
+          description: contextualNotes longer than 1000 characters, or a flag that is not boolean.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMember' }
+        '404': { $ref: '#/components/responses/RoundNotFound' }
+        '409':
+          description: The round is not in COLLECTING_NOTES.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+    get:
+      tags: [RoundNote]
+      summary: Get my private notes for the round (to edit them)
+      responses:
+        '200':
+          description: Note returned.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RoundNote' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMember' }
+        '404':
+          description: The trip or the round does not exist, or the caller has not submitted a note in this round.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /trips/{tripId}/rounds/{roundId}/inputs:
+    parameters:
+      - $ref: '#/components/parameters/tripId'
+      - $ref: '#/components/parameters/roundId'
+    get:
+      tags: [Round]
+      summary: Get the aggregated, anonymous round data to generate proposals (HOST only)
+      description: >
+        Needs every member's note. Allowed in COLLECTING_NOTES, and in OPEN_VOTING after a
+        consolidation with no winner. Restrictions come aggregated, without names, in random order;
+        restrictions switched off in a member's note come as null.
+      responses:
+        '200':
+          description: Inputs returned.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RoundInputs' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMemberOrHost' }
+        '404': { $ref: '#/components/responses/RoundNotFound' }
+        '409':
+          description: Not every member submitted a note, or the round is not waiting for a batch.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /trips/{tripId}/rounds/{roundId}/proposals:
+    parameters:
+      - $ref: '#/components/parameters/tripId'
+      - $ref: '#/components/parameters/roundId'
+    post:
+      tags: [Proposal]
+      summary: Save the generated proposals and open the voting, or cancel the round on a deadlock (HOST only)
+      description: >
+        3 to 4 proposals, or none with a deadlockDiagnosis. Opens voting, or cancels the round if the
+        batch only has a diagnosis. A new batch after a consolidation with no winner resets every ballot.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProposalBatchRequest' }
+      responses:
+        '201':
+          description: Batch saved. The round is now OPEN_VOTING, or CANCELED if the batch only has a diagnosis.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProposalBatchSaved' }
+        '400':
+          description: Fewer than 3 or more than 4 proposals without a diagnosis, or a proposal without title, description or justification.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMemberOrHost' }
+        '404': { $ref: '#/components/responses/RoundNotFound' }
+        '409':
+          description: Not every member submitted a note, or the round is not waiting for a batch (COLLECTING_NOTES, or OPEN_VOTING after a consolidation with no winner).
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+    get:
+      tags: [Proposal]
+      summary: List the proposals available for voting
+      parameters:
+        - name: batch
+          in: query
+          required: false
+          description: Batch number. Optional; defaults to the current batch.
+          schema: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: Batch returned (empty list before the first batch).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProposalBatch' }
+        '400':
+          description: batch is not a positive integer.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMember' }
+        '404': { $ref: '#/components/responses/RoundNotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /trips/{tripId}/rounds/{roundId}/votes/me:
+    parameters:
+      - $ref: '#/components/parameters/tripId'
+      - $ref: '#/components/parameters/roundId'
+    put:
+      tags: [Ballot]
+      summary: Submit my votes on the proposals
+      description: Only in OPEN_VOTING and while the ballot is not READY. ready true confirms and locks the ballot.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BallotRequest' }
+      responses:
+        '200':
+          description: Ballot saved. With ready true, readyCount goes up by one.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ballot' }
+        '400':
+          description: Unknown proposalId, a vote other than APPROVE, REJECT or ABSTAIN, or ready true without a vote for every proposal.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMember' }
+        '404': { $ref: '#/components/responses/RoundNotFound' }
+        '409':
+          description: The ballot is already READY (locked), or the round is not in OPEN_VOTING.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+    get:
+      tags: [Ballot]
+      summary: Get my saved votes
+      description: Returns an empty ballot (votes [], ready false) if nothing was saved yet.
+      responses:
+        '200':
+          description: Ballot returned.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ballot' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMember' }
+        '404': { $ref: '#/components/responses/RoundNotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /trips/{tripId}/rounds/{roundId}/consolidate:
+    parameters:
+      - $ref: '#/components/parameters/tripId'
+      - $ref: '#/components/parameters/roundId'
+    post:
+      tags: [Round]
+      summary: Tally the votes (HOST only)
+      description: >
+        Only when every member is READY. A proposal wins if it has more APPROVE than REJECT votes;
+        among those, the one with most APPROVE wins. With a winner the round becomes COMPLETED and a
+        new ItineraryItem is created. Without a winner (every proposal rejected, or a tie at the top)
+        the round stays in OPEN_VOTING, the proposals become REJECTED with their totals, and the HOST
+        saves a new batch.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/VersionRequest' }
+      responses:
+        '200':
+          description: Votes counted. Returns the updated round.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Round' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMemberOrHost' }
+        '404': { $ref: '#/components/responses/RoundNotFound' }
+        '409':
+          description: Not every member is READY, the round is not in OPEN_VOTING, or the version is outdated (someone changed the round first).
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /trips/{tripId}/itinerary:
+    parameters:
+      - $ref: '#/components/parameters/tripId'
+    get:
+      tags: [ItineraryItem]
+      summary: List the approved activities
+      description: In chronological order (approvedAt).
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: Optional filter. Without it, all activities are returned.
+          schema:
+            type: string
+            enum: [PENDING, COMPLETED]
+      responses:
+        '200':
+          description: List returned (may be empty).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ItineraryList' }
+        '400':
+          description: status is not PENDING or COMPLETED.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMember' }
+        '404': { $ref: '#/components/responses/TripNotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /trips/{tripId}/itinerary/{activityId}:
+    parameters:
+      - $ref: '#/components/parameters/tripId'
+      - $ref: '#/components/parameters/activityId'
+    put:
+      tags: [ItineraryItem]
+      summary: Mark an activity as COMPLETED or PENDING (HOST only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ItineraryStatusRequest' }
+      responses:
+        '200':
+          description: Status changed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ItineraryItem' }
+        '400':
+          description: status or version missing or invalid.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMemberOrHost' }
+        '404':
+          description: No trip with that tripId, or no activity with that activityId in the trip.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '409':
+          description: Outdated version, someone changed it first.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [ItineraryItem]
+      summary: Delete an activity from the itinerary (HOST only)
+      responses:
+        '204':
+          description: Activity deleted.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NotMemberOrHost' }
+        '404':
+          description: No trip with that tripId, or no activity with that activityId in the trip.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token returned by POST /auth/register and POST /auth/login.
+
+    basicAuth:
+        type: http
+        scheme: basic
+        description: User's email and password encoded in base64. Used only on POST /auth/login.
+  parameters:
+    tripId:
+      name: tripId
+      in: path
+      required: true
+      schema: { type: string, example: t-0001 }
+    memberId:
+      name: memberId
+      in: path
+      required: true
+      schema: { type: string, example: m-0002 }
+    invitationId:
+      name: invitationId
+      in: path
+      required: true
+      schema: { type: string, example: i-0001 }
+    roundId:
+      name: roundId
+      in: path
+      required: true
+      schema: { type: string, example: r-0001 }
+    activityId:
+      name: activityId
+      in: path
+      required: true
+      schema: { type: string, example: a-0001 }
+
+  responses:
+    Unauthorized:
+      description: Missing, invalid or expired token.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { status: 401, message: 'Missing, invalid or expired token.' }
+    NotMember:
+      description: The caller is not an active member of the trip.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { status: 403, message: 'You are not a member of this trip.' }
+    NotMemberOrHost:
+      description: The caller is not an active member of the trip, or is not the HOST.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { status: 403, message: 'Only the HOST can do this.' }
+    TripNotFound:
+      description: No trip with that tripId.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { status: 404, message: 'Trip not found.' }
+    RoundNotFound:
+      description: The trip or the round (in that trip) does not exist.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { status: 404, message: 'Round not found.' }
+    InternalError:
+      description: A server-side issue, such as the database being down.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { status: 500, message: 'Internal server error.' }
+
+  schemas:
+    Error:
+      type: object
+      required: [status, message]
+      properties:
+        status:
+          type: integer
+          description: Repeats the HTTP code.
+        message:
+          type: string
+          description: The cause, in words.
+      example:
+        status: 409
+        message: Another round is already running.
+
+    User:
+      type: object
+      properties:
+        id: { type: string, readOnly: true }
+        username:
+          type: string
+          minLength: 3
+          maxLength: 30
+          pattern: '^[A-Za-z0-9_]+$'
+          description: Unique. Used to invite people.
+        displayName: { type: string, description: 'Name shown to the group.' }
+        email: { type: string, format: email, description: 'Login e-mail. Must be unique.' }
+        generalRestrictions:
+          type: string
+          maxLength: 2000
+          description: Permanent restrictions in free text. Only returned to the user.
+        createdAt: { type: string, format: date-time, readOnly: true }
+      example:
+        id: u-0001
+        username: antonio_1234
+        displayName: António Estarreja
+        email: antonio@example.com
+        generalRestrictions: Vegetarian, afraid of heights, max 20 € per activity
+        createdAt: '2026-10-21T10:30:00Z'
+
+    RegisterRequest:
+      type: object
+      required: [username, displayName, email, password]
+      properties:
+        username: { type: string, minLength: 3, maxLength: 30, pattern: '^[A-Za-z0-9_]+$' }
+        displayName: { type: string }
+        email: { type: string, format: email }
+        password:
+          type: string
+          minLength: 8
+          writeOnly: true
+          description: Stored hashed by the server and never returned.
+        generalRestrictions: { type: string, maxLength: 2000 }
+      example:
+        username: antonio_1234
+        displayName: António Estarreja
+        email: antonio@example.com
+        password: 'Segura#2026'
+        generalRestrictions: Vegetarian, max 20 € per activity
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, writeOnly: true }
+      example:
+        email: antonio@example.com
+        password: 'Segura#2026'
+
+    AuthResponse:
+      type: object
+      required: [token, expiresAt, user]
+      properties:
+        token: { type: string, description: 'JWT to send as Authorization Bearer.' }
+        expiresAt: { type: string, format: date-time }
+        user: { $ref: '#/components/schemas/User' }
+      example:
+        token: eyJhbGciOiJIUzI1Ni...
+        expiresAt: '2026-10-22T10:30:00Z'
+        user:
+          id: u-0001
+          username: antonio_1234
+          displayName: António Estarreja
+          email: antonio@example.com
+          generalRestrictions: Vegetarian, max 20 € per activity
+          createdAt: '2026-10-21T10:30:00Z'
+
+    ProfileRestrictions:
+      type: object
+      required: [generalRestrictions]
+      properties:
+        generalRestrictions:
+          type: string
+          maxLength: 2000
+          description: An empty string clears it.
+      example:
+        generalRestrictions: Vegetarian, max 15 € per activity
+
+    Trip:
+      type: object
+      properties:
+        id: { type: string, readOnly: true }
+        title: { type: string, maxLength: 100 }
+        description: { type: string }
+        referenceLocation:
+          type: string
+          description: Central point of the trip. Used when a round starts from TRIP_CENTER.
+        startDate: { type: string, format: date }
+        endDate: { type: string, format: date, description: 'Not before startDate.' }
+        inviteCode: { type: string, readOnly: true, description: 'Unique alphanumeric code used to join the trip.' }
+        myRole:
+          type: string
+          readOnly: true
+          enum: [HOST, MEMBER]
+          description: Role of the caller in this trip.
+        memberCount: { type: integer, readOnly: true, description: 'Number of active members, HOST included.' }
+        createdAt: { type: string, format: date-time, readOnly: true }
+      example:
+        id: t-0001
+        title: Weekend in Porto
+        description: Group trip after the semester deliveries.
+        referenceLocation: Baixa do Porto
+        startDate: '2026-11-13'
+        endDate: '2026-11-15'
+        inviteCode: PRT-7KQ2
+        myRole: HOST
+        memberCount: 4
+        createdAt: '2026-10-21T10:30:00Z'
+
+    TripRequest:
+      type: object
+      required: [title, referenceLocation, startDate, endDate]
+      properties:
+        title: { type: string, maxLength: 100 }
+        description: { type: string }
+        referenceLocation: { type: string }
+        startDate: { type: string, format: date }
+        endDate: { type: string, format: date }
+      example:
+        title: Weekend in Porto
+        description: Group trip after the semester deliveries.
+        referenceLocation: Baixa do Porto
+        startDate: '2026-11-13'
+        endDate: '2026-11-15'
+
+    TripList:
+      type: object
+      required: [trips]
+      properties:
+        trips:
+          type: array
+          items: { $ref: '#/components/schemas/Trip' }
+
+    JoinRequest:
+      type: object
+      required: [inviteCode]
+      properties:
+        inviteCode: { type: string }
+      example:
+        inviteCode: PRT-7KQ2
+
+    TripMember:
+      type: object
+      description: tripRestrictions is never included in the lobby list.
+      properties:
+        id: { type: string, readOnly: true, description: '{memberId} in paths.' }
+        tripId: { type: string, readOnly: true }
+        userId: { type: string, readOnly: true }
+        username: { type: string, readOnly: true }
+        displayName: { type: string, readOnly: true }
+        role: { type: string, readOnly: true, enum: [HOST, MEMBER] }
+        status:
+          type: string
+          readOnly: true
+          enum: [ACTIVE, LEFT, REMOVED]
+          description: Only ACTIVE members count for rounds.
+        joinedAt: { type: string, format: date-time, readOnly: true }
+      example:
+        id: m-0002
+        tripId: t-0001
+        userId: u-0002
+        username: rita_m
+        displayName: Rita Marques
+        role: MEMBER
+        status: ACTIVE
+        joinedAt: '2026-10-21T11:02:00Z'
+
+    MemberList:
+      type: object
+      required: [members]
+      properties:
+        members:
+          type: array
+          items: { $ref: '#/components/schemas/TripMember' }
+
+    TripRestrictions:
+      type: object
+      required: [tripRestrictions]
+      properties:
+        tripRestrictions:
+          type: string
+          maxLength: 2000
+          description: Confidential restrictions for this trip only. An empty string clears it.
+      example:
+        tripRestrictions: I have a car and can take 3 people. No seafood.
+
+    Invitation:
+      type: object
+      properties:
+        id: { type: string, readOnly: true }
+        tripId: { type: string, readOnly: true }
+        tripTitle: { type: string, readOnly: true }
+        invitedBy: { type: string, readOnly: true, description: 'Username of the HOST who sent it.' }
+        inviteeUsername: { type: string }
+        status: { type: string, readOnly: true, enum: [PENDING, ACCEPTED] }
+        createdAt: { type: string, format: date-time, readOnly: true }
+      example:
+        id: i-0001
+        tripId: t-0001
+        tripTitle: Weekend in Porto
+        invitedBy: antonio_1234
+        inviteeUsername: rita_m
+        status: PENDING
+        createdAt: '2026-10-21T10:40:00Z'
+
+    InvitationRequest:
+      type: object
+      required: [username]
+      properties:
+        username: { type: string, description: 'Username of the user to invite.' }
+      example:
+        username: rita_m
+
+    InvitationList:
+      type: object
+      required: [invitations]
+      properties:
+        invitations:
+          type: array
+          items: { $ref: '#/components/schemas/Invitation' }
+
+    Round:
+      type: object
+      properties:
+        id: { type: string, readOnly: true }
+        tripId: { type: string, readOnly: true }
+        roundNumber: { type: integer, readOnly: true, description: 'Sequential in the trip, starting at 1.' }
+        status:
+          type: string
+          readOnly: true
+          enum: [COLLECTING_NOTES, OPEN_VOTING, COMPLETED, CANCELED]
+        startingLocationType: { type: string, enum: [GPS, TRIP_CENTER, MANUAL] }
+        startingLocationValue:
+          type: string
+          description: '"lat,lon" for GPS, free text for MANUAL. For TRIP_CENTER the server copies the trip referenceLocation.'
+        memberCount: { type: integer, readOnly: true }
+        notesSubmittedCount: { type: integer, readOnly: true }
+        readyCount: { type: integer, readOnly: true }
+        deadlockDiagnosis:
+          type: string
+          nullable: true
+          readOnly: true
+          description: LLM explanation when the round was canceled because of a deadlock, otherwise null.
+        winnerProposalId: { type: string, nullable: true, readOnly: true }
+        version: { type: integer, readOnly: true, description: 'Optimistic locking. Sent back when consolidating.' }
+        createdAt: { type: string, format: date-time, readOnly: true }
+      example:
+        id: r-0001
+        tripId: t-0001
+        roundNumber: 1
+        status: OPEN_VOTING
+        startingLocationType: GPS
+        startingLocationValue: '41.1456,-8.6110'
+        memberCount: 4
+        notesSubmittedCount: 4
+        readyCount: 2
+        deadlockDiagnosis: null
+        winnerProposalId: null
+        version: 3
+        createdAt: '2026-11-13T09:30:00Z'
+
+    RoundRequest:
+      type: object
+      required: [startingLocationType]
+      properties:
+        startingLocationType: { type: string, enum: [GPS, TRIP_CENTER, MANUAL] }
+        startingLocationValue:
+          type: string
+          description: Required for GPS and MANUAL.
+      example:
+        startingLocationType: GPS
+        startingLocationValue: '41.1456,-8.6110'
+
+    VersionRequest:
+      type: object
+      required: [version]
+      properties:
+        version: { type: integer }
+      example:
+        version: 3
+
+    RoundNote:
+      type: object
+      properties:
+        id: { type: string, readOnly: true }
+        roundId: { type: string, readOnly: true }
+        contextualNotes: { type: string, maxLength: 1000 }
+        applyProfileRestrictions: { type: boolean, default: true }
+        applyTripRestrictions: { type: boolean, default: true }
+        submittedAt: { type: string, format: date-time, readOnly: true }
+      example:
+        id: n-0001
+        roundId: r-0001
+        contextualNotes: I slept badly, no stairs today, and I want to spend as little as possible.
+        applyProfileRestrictions: true
+        applyTripRestrictions: true
+        submittedAt: '2026-11-13T09:34:00Z'
+
+    RoundNoteRequest:
+      type: object
+      properties:
+        contextualNotes: { type: string, maxLength: 1000 }
+        applyProfileRestrictions: { type: boolean, default: true }
+        applyTripRestrictions: { type: boolean, default: true }
+      example:
+        contextualNotes: I slept badly, no stairs today, and I want to spend as little as possible.
+        applyProfileRestrictions: true
+        applyTripRestrictions: true
+
+    RoundInputs:
+      type: object
+      properties:
+        roundNumber: { type: integer }
+        startingLocation:
+          type: object
+          properties:
+            type: { type: string, enum: [GPS, TRIP_CENTER, MANUAL] }
+            value: { type: string }
+        tripReferenceLocation: { type: string }
+        participants: { type: integer }
+        restrictions:
+          type: array
+          description: One entry per member, without names, in random order.
+          items:
+            type: object
+            properties:
+              profile: { type: string, nullable: true }
+              trip: { type: string, nullable: true }
+              notes: { type: string, nullable: true }
+        rejectedTitles:
+          type: array
+          description: Titles already rejected in this round, so the LLM does not repeat them.
+          items: { type: string }
+      example:
+        roundNumber: 1
+        startingLocation:
+          type: GPS
+          value: '41.1456,-8.6110'
+        tripReferenceLocation: Baixa do Porto
+        participants: 4
+        restrictions:
+          - profile: Vegetarian
+            trip: null
+            notes: No stairs today.
+        rejectedTitles: []
+
+    VoteResult:
+      type: object
+      properties:
+        approve: { type: integer }
+        reject: { type: integer }
+        abstain: { type: integer }
+
+    Proposal:
+      type: object
+      properties:
+        id: { type: string, readOnly: true }
+        roundId: { type: string, readOnly: true }
+        batchNumber: { type: integer, readOnly: true }
+        title: { type: string }
+        description: { type: string }
+        estimatedCostPerPerson: { type: number, minimum: 0, description: 'In euros.' }
+        travelTimeMinutes: { type: integer, minimum: 0, description: 'From the starting point.' }
+        transportMode: { type: string }
+        justification:
+          type: string
+          description: Why it fits the group, written without saying who has which restriction.
+        status: { type: string, readOnly: true, enum: [OPEN, APPROVED, REJECTED] }
+        result:
+          allOf:
+            - $ref: '#/components/schemas/VoteResult'
+          nullable: true
+          readOnly: true
+          description: Vote totals. null until the round is consolidated.
+      example:
+        id: p-0001
+        roundId: r-0001
+        batchNumber: 1
+        title: Crystal Palace Gardens and terrace
+        description: Flat walk through the gardens, then a cheap lunch.
+        estimatedCostPerPerson: 12.5
+        travelTimeMinutes: 10
+        transportMode: Bus / short walk
+        justification: Fits the lowest budget in the group, has vegetarian options and no stairs.
+        status: OPEN
+        result: null
+
+    ProposalInput:
+      type: object
+      required: [title, description, justification]
+      properties:
+        title: { type: string }
+        description: { type: string }
+        estimatedCostPerPerson: { type: number, minimum: 0 }
+        travelTimeMinutes: { type: integer, minimum: 0 }
+        transportMode: { type: string }
+        justification: { type: string }
+
+    ProposalBatchRequest:
+      type: object
+      required: [proposals]
+      properties:
+        deadlockDiagnosis:
+          type: string
+          nullable: true
+          description: Only on a deadlock, with an empty proposals list.
+        proposals:
+          type: array
+          maxItems: 4
+          description: 3 to 4 proposals, or none when deadlockDiagnosis is sent.
+          items: { $ref: '#/components/schemas/ProposalInput' }
+      example:
+        deadlockDiagnosis: null
+        proposals:
+          - title: Crystal Palace Gardens and terrace
+            description: Flat walk, then a cheap lunch.
+            estimatedCostPerPerson: 12.5
+            travelTimeMinutes: 10
+            transportMode: Bus / short walk
+            justification: Fits the lowest budget and has no stairs.
+
+    ProposalBatch:
+      type: object
+      properties:
+        batchNumber: { type: integer }
+        deadlockDiagnosis: { type: string, nullable: true }
+        proposals:
+          type: array
+          items: { $ref: '#/components/schemas/Proposal' }
+
+    ProposalBatchSaved:
+      allOf:
+        - $ref: '#/components/schemas/ProposalBatch'
+        - type: object
+          properties:
+            roundStatus: { type: string, enum: [OPEN_VOTING, CANCELED] }
+
+    Vote:
+      type: object
+      required: [proposalId, vote]
+      properties:
+        proposalId: { type: string }
+        vote: { type: string, enum: [APPROVE, REJECT, ABSTAIN] }
+
+    Ballot:
+      type: object
+      properties:
+        roundId: { type: string, readOnly: true }
+        batchNumber: { type: integer, readOnly: true }
+        ready: { type: boolean, description: 'true confirms and locks the ballot. false saves it as a draft.' }
+        votes:
+          type: array
+          items: { $ref: '#/components/schemas/Vote' }
+        updatedAt: { type: string, format: date-time, readOnly: true }
+      example:
+        roundId: r-0001
+        batchNumber: 1
+        ready: true
+        votes:
+          - { proposalId: p-0001, vote: APPROVE }
+          - { proposalId: p-0002, vote: REJECT }
+          - { proposalId: p-0003, vote: ABSTAIN }
+        updatedAt: '2026-11-13T09:52:00Z'
+
+    BallotRequest:
+      type: object
+      required: [ready, votes]
+      properties:
+        ready: { type: boolean }
+        votes:
+          type: array
+          description: With ready true, there must be one vote per proposal of the batch.
+          items: { $ref: '#/components/schemas/Vote' }
+      example:
+        ready: true
+        votes:
+          - { proposalId: p-0001, vote: APPROVE }
+          - { proposalId: p-0002, vote: REJECT }
+          - { proposalId: p-0003, vote: ABSTAIN }
+
+    ItineraryItem:
+      type: object
+      properties:
+        id: { type: string, readOnly: true, description: '{activityId} in paths.' }
+        tripId: { type: string, readOnly: true }
+        proposalId: { type: string, readOnly: true }
+        roundNumber: { type: integer, readOnly: true }
+        title: { type: string, readOnly: true }
+        description: { type: string, readOnly: true }
+        estimatedCostPerPerson: { type: number, readOnly: true }
+        status: { type: string, enum: [PENDING, COMPLETED] }
+        approvedAt: { type: string, format: date-time, readOnly: true }
+        completedAt: { type: string, format: date-time, nullable: true, readOnly: true }
+        version: { type: integer, readOnly: true, description: 'Optimistic locking. Sent back in PUT.' }
+      example:
+        id: a-0001
+        tripId: t-0001
+        proposalId: p-0001
+        roundNumber: 1
+        title: Crystal Palace Gardens and terrace
+        description: Flat walk through the gardens, then a cheap lunch.
+        estimatedCostPerPerson: 12.5
+        status: PENDING
+        approvedAt: '2026-11-13T10:05:00Z'
+        completedAt: null
+        version: 1
+
+    ItineraryStatusRequest:
+      type: object
+      required: [status, version]
+      properties:
+        status: { type: string, enum: [PENDING, COMPLETED] }
+        version: { type: integer }
+      example:
+        status: COMPLETED
+        version: 1
+
+    ItineraryList:
+      type: object
+      required: [activities]
+      properties:
+        activities:
+          type: array
+          items: { $ref: '#/components/schemas/ItineraryItem' }

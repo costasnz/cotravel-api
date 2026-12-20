@@ -1,0 +1,12 @@
+target/
+.idea/
+*.iml
+.vscode/
+.DS_Store
+*.db-journal
+
+# base de dados local (vai no ZIP da entrega, não no git)
+*.db
+
+# chaves RSA do JWT (cada um gera as suas)
+src/main/resources/certificates/*.pem
